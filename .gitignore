@@ -1,0 +1,56 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+
+# ---- Virtual environments ----
+.venv/
+venv/
+env/
+.conda/
+
+# ---- Secrets and local settings ----
+.env
+*.env
+
+# ---- Editors and OS ----
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- Simulation output ----
+# JuPedSim trajectory files are large and can be regenerated from the code + seeds.
+*.sqlite
+*.sqlite-journal
+figures/*.sqlite
+figures/*.robot
+figures/
+# Uncomment if result tables get too big to keep in the repo:
+# results/*.csv
+
+# ---- Field data ----
+# Photos of the routes may show people: keep them out of a shared repo.
+photos/
+*.HEIC
+*.heic
+
+# ---- LaTeX build files (for the conference paper) ----
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.toc
+*.lof
+*.lot
+
+*.csv
