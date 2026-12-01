@@ -22,6 +22,8 @@ FIELDS = [
     "switched_to",
     "switch_at",
     "robot_id",
+    "max_stop_s",  # robot's longest stop (slower than 0.2 m/s), s
+    "max_stop_at",  # segment where that stop started
     "wall_s",
 ]
 RUNS = ["A", "B", "C", "replan"]

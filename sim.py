@@ -32,6 +32,22 @@ V_MIN = 0.1
 
 START_REACH = 1.0  # m: "back at the start" counts within 1 m of (0, 0)
 
+# Robot stops (e.g. a head-on stand-off at a narrow bend): every STOP_CHECK seconds,
+# the robot counts as stopped if it moved slower than STOP_SPEED since the last check.
+STOP_SPEED = 0.2  # m/s, same as stall_check.py
+STOP_CHECK = 0.5  # s
+ALL_SEGMENTS = [
+    (name, segment_polygon(lst, name))
+    for lst in (ROUTE_A_ONLY, ROUTE_B_ONLY, ROUTE_C_ONLY, SHARED_BC, LAB_FRONT)
+    for name, _, _, _ in lst
+]
+
+
+def segment_name_at(position):
+    """Name of the first segment containing `position`, or "off-route"."""
+    p = Point(position)
+    return next((name for name, poly in ALL_SEGMENTS if poly.contains(p)), "off-route")
+
 
 def walk_alone(
     area, route_length, last_width, speed=1.2, dt=0.05, traj_file=None, slow_zones=()
@@ -230,6 +246,12 @@ def run_trip(
     decided = False
     switched_to = None
     switch_at = None
+    check_every = max(1, round(STOP_CHECK / dt))  # iterations between stop checks
+    last_pos = None
+    stop_len = 0.0  # length of the current stop, s
+    stop_where = None
+    max_stop = 0.0  # longest stop so far, s
+    max_stop_at = ""  # segment where the longest stop started
 
     exit_id = sim.add_exit_stage(exit_area())
     switch_journeys = add_switch_journeys(sim, exit_id) if replan else None
@@ -266,7 +288,23 @@ def run_trip(
                         "route": robot_route,
                         "switched_to": switched_to,
                         "switch_at": switch_at,
+                        "max_stop_s": round(max_stop, 1),
+                        "max_stop_at": max_stop_at,
                     }
+
+                if sim.iteration_count() % check_every == 0:
+                    pos = sim.agent(robot_id).position
+                    if last_pos is not None:
+                        moved = math.dist(pos, last_pos)
+                        if moved / (check_every * dt) < STOP_SPEED:
+                            if stop_len == 0:
+                                stop_where = segment_name_at(last_pos)
+                            stop_len += check_every * dt
+                            if stop_len > max_stop:
+                                max_stop, max_stop_at = stop_len, stop_where
+                        else:
+                            stop_len = 0.0
+                    last_pos = pos
 
                 if replan and not decided:
                     robot_pos = Point(sim.agent(robot_id).position)
@@ -290,6 +328,8 @@ def run_trip(
                     "route": robot_route,
                     "switched_to": switched_to,
                     "switch_at": switch_at,
+                    "max_stop_s": round(max_stop, 1),
+                    "max_stop_at": max_stop_at,
                 }
     finally:
         if writer is not None:
