@@ -1,6 +1,6 @@
 import math
 
-from shapely.geometry import LineString, Point, box
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
 from layout_data import *
@@ -67,17 +67,46 @@ def segment_span(segments, name):
     raise ValueError(f"No segment called {name}")
 
 
+def porch_pieces():
+    """Walkable parts of the cafe porch (B7): the outer door, the glass box, the inner
+    door at the opposite side, and a 1 m landing so the inner door opens onto B8."""
+    _, (x0, y0), (x1, y1), _ = next(s for s in ROUTE_B_ONLY if s[0] == "B7")
+    L = math.hypot(x1 - x0, y1 - y0)
+    u = ((x1 - x0) / L, (y1 - y0) / L)  # along B7, from the faculty side to the cafe
+    n = (-u[1], u[0])  # sideways, positive = left when walking into the cafe
+
+    def rect(a0, a1, s0, s1):
+        """Rectangle from a0 to a1 along B7 and s0 to s1 sideways."""
+        corners = [(a0, s0), (a1, s0), (a1, s1), (a0, s1)]
+        return Polygon(
+            [(x0 + a * u[0] + s * n[0], y0 + a * u[1] + s * n[1]) for a, s in corners]
+        )
+
+    hw, w, eps = PORCH_BOX_WIDTH / 2, PORCH_WALL, 0.01
+    return [
+        rect(-eps, w + eps, hw - PORCH_OUTER_DOOR, hw),  # outer door, left side
+        rect(w, L - w, -hw, hw),  # the glass box
+        rect(
+            L - w - eps, L + eps, -hw, -hw + PORCH_INNER_DOOR
+        ),  # inner door, right side
+        rect(L, L + 1.0, -hw, -hw + PORCH_INNER_DOOR),  # landing onto B8
+    ]
+
+
 def build_layout():
     pieces = [box(*START_AREA)]
     lengths = []
     for segments in (ROUTE_A_ONLY, ROUTE_B_ONLY, ROUTE_C_ONLY, SHARED_BC, LAB_FRONT):
         total = 0
-        for _, start_xy, end_xy, width in segments:
-            pieces.append(
-                LineString([start_xy, end_xy]).buffer(width / 2, cap_style="flat")
-            )
+        for name, start_xy, end_xy, width in segments:
+            if name != "B7":  # the porch is added below, door by door
+                pieces.append(
+                    LineString([start_xy, end_xy]).buffer(width / 2, cap_style="flat")
+                )
             total += LineString([start_xy, end_xy]).length
         lengths.append(total)
+    pieces += porch_pieces()
+    pieces += [box(*pocket) for pocket in TERRACE_POCKETS]  # terrace seat pockets
 
     for centre_xy, radius, _ in BEND_FILLS:
         pieces.append(Point(centre_xy).buffer(radius))

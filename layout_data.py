@@ -7,8 +7,36 @@ Generated 13 Nov 2026 from the Route Measurements tab (walkway = 43.25 m x 3.89 
 
 import os
 
-# Cafe door width (B7). 0.91 m measured; the sensitivity run sets B7_WIDTH=1.82.
-B7_WIDTH = float(os.environ.get("B7_WIDTH", "0.91"))
+# Cafe porch (B7): outer door -> glass box -> inner door, with the two doors at
+# opposite sides of the box (outer door on the left walking in from the faculty,
+# inner door on the right). Measured 30 Nov 2026; both doors assumed always open.
+FT = 0.3048  # m per foot
+PORCH_OUTER_DOOR = 3.2 * FT  # 0.98 m
+PORCH_INNER_DOOR = 3.2 * FT  # 0.98 m
+PORCH_BOX_WIDTH = 8.5 * FT  # 2.59 m
+PORCH_WALL = 0.15  # m: thickness of the glass wall / door frame at each door
+# B7_WIDTH sets both doors at once (sensitivity runs, e.g. B7_WIDTH=1.82).
+if "B7_WIDTH" in os.environ:
+    PORCH_OUTER_DOOR = PORCH_INNER_DOOR = float(os.environ["B7_WIDTH"])
+B7_WIDTH = PORCH_BOX_WIDTH  # the B7 segment is the box; its doors are cut out in routes.porch_pieces()
+
+# Terrace seat pockets: people sit down / get up at the tables beside the terrace
+# strip (TERRACE_END, x 23.25..29.45, y -81.145..-78.855), not on it. Three small
+# pockets of floor on the table side (south), 1 m along the strip and 0.8 m deep.
+TERRACE_POCKET_X = (
+    28.2,
+    26.4,
+    24.6,
+)  # centres; M is at x = 29.45, the front gate at 23.25
+TERRACE_POCKETS = [
+    (
+        x - 0.5,
+        -81.95,
+        x + 0.5,
+        -81.10,
+    )  # (xmin, ymin, xmax, ymax); overlaps the strip edge by 4.5 cm
+    for x in TERRACE_POCKET_X
+]
 
 START_AREA = (
     -2.0,
@@ -39,7 +67,12 @@ ROUTE_B_ONLY = [  # start area -> M (102.89 m)
     ("B4", (-8.028, -46.268), (-9.866, -56.403), 1.37),
     ("B5", (-9.866, -56.403), (-7.108, -57.819), 2.13),
     ("B6", (-7.108, -57.819), (5.79, -64.445), 3.35),
-    ("B7", (5.79, -64.445), (9.17, -66.181), B7_WIDTH),
+    (
+        "B7",
+        (5.79, -64.445),
+        (9.17, -66.181),
+        B7_WIDTH,
+    ),  # cafe porch, 3.8 m door to door
     ("B8", (9.17, -66.181), (15.307, -69.334), 1.98),
     ("B9", (15.307, -69.334), (29.45, -76.6), 1.83),
     ("B10", (29.45, -76.6), (29.45, -80.0), 1.37),

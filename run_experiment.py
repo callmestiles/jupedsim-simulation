@@ -48,7 +48,11 @@ def one_trip(scenario, seed, run):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--door", default="0.91")
+    p.add_argument(
+        "--door",
+        default="measured",
+        help="'measured' = porch doors as measured (both 0.98 m); a number sets both doors",
+    )
     p.add_argument("--scale", default="0.2")
     p.add_argument("--scenarios", nargs="+", default=["S1", "S2", "S3", "S4"])
     p.add_argument("--seeds", type=int, nargs=2, default=[6, 25], help="first last")
@@ -60,7 +64,8 @@ def main():
 
     a = p.parse_args()
 
-    os.environ["B7_WIDTH"] = a.door
+    if a.door != "measured":
+        os.environ["B7_WIDTH"] = a.door
     os.environ["DECISION_B"] = a.decision_b
     os.environ["CROWD_SCALE"] = a.scale
     os.environ["CROWD_MODEL"] = a.model

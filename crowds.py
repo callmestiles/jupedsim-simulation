@@ -7,6 +7,7 @@ from shapely.geometry import LineString
 
 from models import agent_params
 from streams_data import STREAMS, ZONES
+from trips_data import TRIPS, UNIT_RATE, trip_weight, zones_for
 
 RADIUS = 0.15  # pedestrian radius, Tordeux et al. (2016)
 SPEED_MEAN, SPEED_SD = 1.34, 0.26  # Helbing & Molnár (1995)
@@ -14,14 +15,18 @@ SPEED_MIN, SPEED_MAX = 0.5, 2.0
 MAX_TRIES = 10
 
 CROWD_SCALE = float(os.environ.get("CROWD_SCALE", "0.2"))
+# "trips" = people travel between places (v2, trips_data.py);
+# "streams" = the eight v1 streams (streams_data.py), kept to reproduce the first paper.
+CROWD_SOURCE = os.environ.get("CROWD_SOURCE", "trips")
 SPLIT_MIN, SPLIT_MAX = (
     0.25,
     0.75,
-)  # share of a stream going end_1 -> end_2, drawn once per run
+)  # share of a stream/trip going end_1 -> end_2, drawn once per run
 
 
-def zone_polygon(name):
-    start, end, width = ZONES[name]
+def zone_polygon(zone):
+    """zone: a name from ZONES, or a (start_xy, end_xy, width) tuple."""
+    start, end, width = ZONES[zone] if isinstance(zone, str) else zone
     return LineString([start, end]).buffer(width / 2, cap_style="flat")
 
 
@@ -55,9 +60,86 @@ class Direction:
         return self.rate_start + f * (self.rate_end - self.rate_start)
 
 
+def make_direction(
+    sim,
+    label,
+    spawn_zone,
+    target_zone,
+    waypoints,
+    start_rate,
+    end_rate,
+    ramp_start,
+    ramp_len,
+):
+    """One direction: a journey through the waypoints to an exit at the target zone."""
+    exit_id = sim.add_exit_stage(zone_polygon(target_zone))
+    stages = [sim.add_waypoint_stage(pos, reach) for pos, reach in waypoints] + [
+        exit_id
+    ]
+    journey = jps.JourneyDescription(stages)
+    for a, b in itertools.pairwise(stages):
+        journey.set_transition_for_stage(a, jps.Transition.create_fixed_transition(b))
+    journey_id = sim.add_journey(journey)
+    return Direction(
+        label,
+        spawn_zone,
+        journey_id,
+        stages[0],
+        start_rate,
+        end_rate,
+        ramp_start,
+        ramp_len,
+    )
+
+
 def setup_crowd(sim, scenario, controller, rng_split, ramp_start=300, ramp_len=300):
-    """Create the exits, waypoints and journeys for every stream direction.
+    """Create the journeys for every direction of every trip (or v1 stream).
     S4 builds up from S1 to S3 over ramp_len seconds, starting at ramp_start."""
+    if CROWD_SOURCE == "streams":
+        return setup_stream_crowd(sim, scenario, rng_split, ramp_start, ramp_len)
+
+    first, last = ("S1", "S3") if scenario == "S4" else (scenario, scenario)
+    directions = []
+    for place_1, place_2, paths in TRIPS:
+        # people per minute on this trip, both directions, before the path shares
+        start_total = UNIT_RATE[first] * trip_weight(place_1, place_2, first)
+        end_total = UNIT_RATE[last] * trip_weight(place_1, place_2, last)
+
+        p = rng_split.uniform(SPLIT_MIN, SPLIT_MAX)  # share going place_1 -> place_2
+
+        for path in paths:
+            for spawn, target, wps, share in [
+                (place_1, place_2, path["via"], p),
+                (place_2, place_1, list(reversed(path["via"])), 1 - p),
+            ]:
+                # a place with several zones (the terrace seats) shares its walkers equally
+                spawn_zones, target_zones = (
+                    zones_for(spawn, path),
+                    zones_for(target, path),
+                )
+                pairs = [(sz, tz) for sz in spawn_zones for tz in target_zones]
+                factor = (
+                    CROWD_SCALE * path["share"] * share / len(pairs) / 60
+                )  # per minute -> per second
+                for spawn_zone, target_zone in pairs:
+                    directions.append(
+                        make_direction(
+                            sim,
+                            f"{spawn} -> {target} ({path['name']})",
+                            spawn_zone,
+                            target_zone,
+                            wps,
+                            start_total * factor,
+                            end_total * factor,
+                            ramp_start,
+                            ramp_len,
+                        )
+                    )
+    return directions
+
+
+def setup_stream_crowd(sim, scenario, rng_split, ramp_start, ramp_len):
+    """v1: the eight streams of streams_data.py."""
     directions = []
     for name, end_1, end_2, waypoints, rates in STREAMS:
         if scenario == "S4":
@@ -71,28 +153,15 @@ def setup_crowd(sim, scenario, controller, rng_split, ramp_start=300, ramp_len=3
             (end_1, end_2, waypoints, p),
             (end_2, end_1, list(reversed(waypoints)), 1 - p),
         ]:
-            start_rate = CROWD_SCALE * start_total * share / 60  # CHANGED
-            end_rate = CROWD_SCALE * end_total * share / 60
-
-            exit_id = sim.add_exit_stage(zone_polygon(target))
-            stages = [sim.add_waypoint_stage(pos, reach) for pos, reach in wps] + [
-                exit_id
-            ]
-            journey = jps.JourneyDescription(stages)
-            for a, b in itertools.pairwise(stages):
-                journey.set_transition_for_stage(
-                    a, jps.Transition.create_fixed_transition(b)
-                )
-            journey_id = sim.add_journey(journey)
-
             directions.append(
-                Direction(
+                make_direction(
+                    sim,
                     f"{name}: {spawn} -> {target}",
                     ZONES[spawn],
-                    journey_id,
-                    stages[0],
-                    start_rate,
-                    end_rate,
+                    target,
+                    wps,
+                    CROWD_SCALE * start_total * share / 60,
+                    CROWD_SCALE * end_total * share / 60,
                     ramp_start,
                     ramp_len,
                 )
