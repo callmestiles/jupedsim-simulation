@@ -1,4 +1,10 @@
-"""Runs the experiment: every scenario x seed x run (A, B, C, replan), one CSV row per trip.
+"""Runs the experiment: every scenario x seed x run, one CSV row per trip.
+
+Runs: A, B, C (fixed route), replan (informed robot that may switch once) and
+aware_replan (bottleneck-aware robot that may switch once). The informed and aware
+robots that never switch need no run of their own: with the same seed the crowd is
+the same, so their trip is the fixed-route run of the route they chose ("choice",
+"aware_choice").
 
 Rerunning skips trips already in the CSV, so an interrupted night can be resumed.
 """
@@ -17,16 +23,23 @@ FIELDS = [
     "seed",
     "run",
     "time",
-    "choice",
+    "choice",  # informed robot's route at departure
+    "aware_choice",  # bottleneck-aware robot's route at departure
     "route",
     "switched_to",
     "switch_at",
     "robot_id",
     "max_stop_s",  # robot's longest stop (slower than 0.2 m/s), s
     "max_stop_at",  # segment where that stop started
+    "est_A",  # informed robot's estimates at departure, s
+    "est_B",
+    "est_C",
+    "aware_A",  # bottleneck-aware robot's estimates (est + waits), s
+    "aware_B",
+    "aware_C",
     "wall_s",
 ]
-RUNS = ["A", "B", "C", "replan"]
+RUNS = ["A", "B", "C", "replan", "aware_replan"]
 
 _area = None  # built once per worker process
 
@@ -42,6 +55,8 @@ def one_trip(scenario, seed, run):
     t0 = time.time()
     if run == "replan":
         res = run_trip(_area, scenario, "informed", seed, replan=True)
+    elif run == "aware_replan":
+        res = run_trip(_area, scenario, "aware", seed, replan=True, aware=True)
     else:
         res = run_trip(_area, scenario, run, seed)
     res["wall_s"] = round(time.time() - t0, 1)  # real seconds this trip took
@@ -109,7 +124,7 @@ def main():
             s, seed, r = futures[fut]
             try:
                 res = fut.result()
-            except Exception as e:  # one bad trip shouldn't stop the night
+            except Exception as e:  # noqa: BLE001 - one bad trip shouldn't stop the night
                 print(f"[{i}/{len(jobs)}] {s} seed {seed} {r}: FAILED ({e})")
                 continue
             writer.writerow(

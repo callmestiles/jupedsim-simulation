@@ -6,6 +6,7 @@ import jupedsim as jps
 import numpy as np
 from shapely.geometry import Point, box
 
+from bottlenecks import SPOTS, Watch, route_waits, spot_waits
 from controller import STAIR_SPEED_DOWN, SpeedController
 from crowds import crowd_step, setup_crowd
 from layout_data import LAB_FRONT, ROUTE_A_ONLY, ROUTE_B_ONLY, ROUTE_C_ONLY, SHARED_BC
@@ -22,7 +23,11 @@ ROUTE_FULL = {
     "B": ROUTE_B_ONLY + SHARED_BC + LAB_FRONT,
     "C": ROUTE_C_ONLY + SHARED_BC + LAB_FRONT,
 }
+# A replanning robot first reconsiders when it leaves this segment, then every RECHECK
+# seconds for the rest of the trip, until it switches (at most once). Until 2 Dec 2026
+# it reconsidered only once, here; a lunch jam that formed later went unseen.
 DECISION_AFTER = {"A": "A1", "B": os.environ.get("DECISION_B", "B1"), "C": "C1"}
+RECHECK = 10.0  # s
 
 MARGIN = 10.0
 
@@ -214,7 +219,13 @@ def run_trip(
     dt=0.05,
     traj_file=None,
     replan=False,
+    aware=False,
 ):
+    """One robot trip. route: "A", "B" or "C" (fixed), "informed" (the route with the
+    lowest crowd-based estimate at departure) or "aware" (the route with the lowest
+    estimate once the waits at narrow spots are added, bottlenecks.py).
+    replan: reconsider from the decision point on, every RECHECK seconds, and switch
+    at most once; aware: use the waits when doing so."""
     writer = (
         jps.SqliteTrajectoryWriter(
             output_file=pathlib.Path(traj_file), every_nth_frame=10
@@ -243,7 +254,7 @@ def run_trip(
     choice = None
     robot_route = None
     trigger = None
-    decided = False
+    next_check = None  # sim time of the replanning robot's next check
     switched_to = None
     switch_at = None
     check_every = max(1, round(STOP_CHECK / dt))  # iterations between stop checks
@@ -252,9 +263,31 @@ def run_trip(
     stop_where = None
     max_stop = 0.0  # longest stop so far, s
     max_stop_at = ""  # segment where the longest stop started
+    watch = Watch()  # crossings of the narrow spots, kept all the time
+    estimates, aware_estimates, aware_choice = {}, {}, None
 
     exit_id = sim.add_exit_stage(exit_area())
     switch_journeys = add_switch_journeys(sim, exit_id) if replan else None
+
+    def result(trip_time):
+        """One CSV row's worth: the trip, plus both robots' estimates at departure."""
+        row = {
+            "time": trip_time,
+            "choice": choice,
+            "aware_choice": aware_choice,
+            "robot_id": robot_id,
+            "route": robot_route,
+            "switched_to": switched_to,
+            "switch_at": switch_at,
+            "max_stop_s": round(max_stop, 1),
+            "max_stop_at": max_stop_at,
+        }
+        for r in "ABC":
+            row[f"est_{r}"] = round(estimates[r], 1) if estimates else None
+            row[f"aware_{r}"] = (
+                round(aware_estimates[r], 1) if aware_estimates else None
+            )
+        return row
 
     try:
         while True:
@@ -262,6 +295,8 @@ def run_trip(
             controller.update(sim)
             sim.iterate()
             t = sim.elapsed_time()
+            if sim.iteration_count() % check_every == 0:
+                watch.update(sim)
 
             if (
                 t >= warmup
@@ -271,7 +306,12 @@ def run_trip(
             ):
                 estimates = {r: estimate_route_time(sim, ROUTE_FULL[r]) for r in "ABC"}
                 choice = min(estimates, key=estimates.get)
-                robot_route = choice if route == "informed" else route
+                waits = route_waits(sim, watch)
+                aware_estimates = {r: estimates[r] + waits[r] for r in "ABC"}
+                aware_choice = min(aware_estimates, key=aware_estimates.get)
+                robot_route = {"informed": choice, "aware": aware_choice}.get(
+                    route, route
+                )
                 robot_id = add_robot(sim, controller, robot_route, exit_id)
                 depart = t
                 if replan:
@@ -281,16 +321,7 @@ def run_trip(
             if robot_id is not None:
                 alive = any(a.id == robot_id for a in sim.agents())
                 if not alive:
-                    return {
-                        "time": t - depart,
-                        "choice": choice,
-                        "robot_id": robot_id,
-                        "route": robot_route,
-                        "switched_to": switched_to,
-                        "switch_at": switch_at,
-                        "max_stop_s": round(max_stop, 1),
-                        "max_stop_at": max_stop_at,
-                    }
+                    return result(t - depart)
 
                 if sim.iteration_count() % check_every == 0:
                     pos = sim.agent(robot_id).position
@@ -306,11 +337,14 @@ def run_trip(
                             stop_len = 0.0
                     last_pos = pos
 
-                if replan and not decided:
-                    robot_pos = Point(sim.agent(robot_id).position)
-                    if trigger.contains(robot_pos):
-                        decided = True
-                        new = replan_choice(sim, robot_route, robot_id)
+                if replan and switched_to is None:
+                    xy = tuple(sim.agent(robot_id).position)
+                    if next_check is None and trigger.contains(Point(xy)):
+                        next_check = t  # first check: just past the decision point
+                    if next_check is not None and t >= next_check:
+                        next_check = t + RECHECK
+                        waits = spot_waits(sim, watch, robot_id) if aware else None
+                        new = replan_choice(sim, robot_route, robot_id, xy, waits)
                         if new is not None:
                             sim.switch_agent_journey(
                                 robot_id,
@@ -321,16 +355,7 @@ def run_trip(
                             switch_at = t
 
             if t > warmup + cap:
-                return {
-                    "time": None,
-                    "choice": choice,
-                    "robot_id": robot_id,
-                    "route": robot_route,
-                    "switched_to": switched_to,
-                    "switch_at": switch_at,
-                    "max_stop_s": round(max_stop, 1),
-                    "max_stop_at": max_stop_at,
-                }
+                return result(None)
     finally:
         if writer is not None:
             writer.close()
@@ -349,21 +374,67 @@ def split_route(route):
     raise ValueError(f"no segment called {decision_seg}")
 
 
-def replan_choice(sim, route, robot_id):
-    """At route's decision point: return the route to switch to, or None to stay."""
-    behind, ahead = split_route(route)
-    stay = estimate_route_time(sim, ahead, robot_id)
-    back = estimate_route_time(sim, behind, robot_id)
+def route_position(route, xy):
+    """Where xy is along a route: (segment number, metres along that segment),
+    taken at the nearest point of the route's centre line."""
+    best = None
+    for i, (_, (x0, y0), (x1, y1), _) in enumerate(ROUTE_FULL[route]):
+        L = math.hypot(x1 - x0, y1 - y0)
+        ux, uy = (x1 - x0) / L, (y1 - y0) / L
+        a = min(max((xy[0] - x0) * ux + (xy[1] - y0) * uy, 0.0), L)
+        d = math.dist(xy, (x0 + ux * a, y0 + uy * a))
+        if best is None or d < best[0] - 1e-9:
+            best = (d, i, a)
+    return best[1], best[2]
+
+
+def split_at(route, xy):
+    """Split a route's segments where the robot is: (behind, ahead). The segment the
+    robot is on is cut in two at its position."""
+    segs = ROUTE_FULL[route]
+    i, a = route_position(route, xy)
+    name, start, end, width = segs[i]
+    L = math.dist(start, end)
+    cut = (
+        start[0] + (end[0] - start[0]) * a / L,
+        start[1] + (end[1] - start[1]) * a / L,
+    )
+    behind = segs[:i] + ([(name, start, cut, width)] if a > 0.1 else [])
+    ahead = ([(name, cut, end, width)] if L - a > 0.1 else []) + segs[i + 1 :]
+    return behind, ahead
+
+
+def replan_choice(sim, route, robot_id, xy, spot_wait=None):
+    """Should the robot at xy on `route` turn back and take another route?
+    Returns the route to switch to, or None to stay.
+    spot_wait: {narrow spot: wait} for the bottleneck-aware robot; None = no waits.
+    Staying costs the rest of the route plus the waits at spots still ahead.
+    Switching costs walking back to the start (plus the waits at spots on the way
+    back), then the whole new route with its waits. Switch only if that is at least
+    MARGIN seconds faster."""
+    spot_wait = spot_wait or {}
+    behind, ahead = split_at(route, xy)
+    here = route_position(route, xy)
+    ahead_wait = back_wait = 0.0
+    for s in SPOTS:
+        if route in s.routes:
+            if route_position(route, s.centre) > here:
+                ahead_wait += spot_wait.get(s.name, 0.0)
+            else:
+                back_wait += spot_wait.get(s.name, 0.0)
+    stay = estimate_route_time(sim, ahead, robot_id) + ahead_wait
+    back = estimate_route_time(sim, behind, robot_id) + back_wait
     estimates = {
-        r: back + estimate_route_time(sim, ROUTE_FULL[r], robot_id)
+        r: back
+        + estimate_route_time(sim, ROUTE_FULL[r], robot_id)
+        + sum(spot_wait.get(s.name, 0.0) for s in SPOTS if r in s.routes)
         for r in "ABC"
         if r != route
     }
     choice = min(estimates, key=estimates.get)
     if estimates[choice] < stay - MARGIN:
         return choice
-    else:
-        return None
+    return None
 
 
 def add_switch_journeys(sim, exit_id):
