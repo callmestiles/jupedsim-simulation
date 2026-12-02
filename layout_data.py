@@ -5,6 +5,7 @@ so that B and C meet at M and all routes meet at J. Units: metres. y points "nor
 Generated 13 Nov 2026 from the Route Measurements tab (walkway = 43.25 m x 3.89 m).
 """
 
+import math
 import os
 
 # Cafe porch (B7): outer door -> glass box -> inner door, with the two doors at
@@ -20,23 +21,33 @@ if "B7_WIDTH" in os.environ:
     PORCH_OUTER_DOOR = PORCH_INNER_DOOR = float(os.environ["B7_WIDTH"])
 B7_WIDTH = PORCH_BOX_WIDTH  # the B7 segment is the box; its doors are cut out in routes.porch_pieces()
 
-# Terrace seat pockets: people sit down / get up at the tables beside the terrace
-# strip (TERRACE_END, x 23.25..29.45, y -81.145..-78.855), not on it. Three small
-# pockets of floor on the table side (south), 1 m along the strip and 0.8 m deep.
-TERRACE_POCKET_X = (
-    28.2,
-    26.4,
-    24.6,
-)  # centres; M is at x = 29.45, the front gate at 23.25
-TERRACE_POCKETS = [
-    (
-        x - 0.5,
-        -81.95,
-        x + 0.5,
-        -81.10,
-    )  # (xmin, ymin, xmax, ymax); overlaps the strip edge by 4.5 cm
-    for x in TERRACE_POCKET_X
+# Seat pockets: small pieces of floor beside an aisle where people sit down or get up,
+# so they do not stop in the aisle itself (seats placed in the aisle blocked it, 30 Nov).
+# Each: (segment, metres from the segment's start to the pocket's centre, side), with
+# side +1 = left and -1 = right of the segment's direction. A pocket is SEAT_LENGTH
+# along the aisle and SEAT_DEPTH deep, and overlaps the aisle edge by SEAT_OVERLAP.
+SEAT_LENGTH, SEAT_DEPTH, SEAT_OVERLAP = 1.0, 0.85, 0.05
+
+# Terrace (2 Dec 2026): tables on both sides of the whole aisle, back gate -> front gate.
+# About one seat spot every 2 m, alternating sides. C5a runs west from the back gate
+# to M, TERRACE_END (B11) west from M to the front gate; for both, +1 = south side
+# (the three B11 pockets of 30 Nov) and -1 = north side. Kept clear of the back-gate
+# corner, the B10 mouth at M (x 28.77..30.14) and the front gate posts (x 23.25..23.55).
+TERRACE_SEATS = [
+    ("C5a", 3.0, -1),  # x = 39.25
+    ("C5a", 5.0, +1),  # x = 37.25
+    ("C5a", 7.0, -1),  # x = 35.25
+    ("C5a", 9.0, +1),  # x = 33.25
+    ("C5a", 11.0, -1),  # x = 31.25
+    ("TERRACE_END", 1.25, +1),  # x = 28.2
+    ("TERRACE_END", 3.05, +1),  # x = 26.4
+    ("TERRACE_END", 4.85, +1),  # x = 24.6
+    ("TERRACE_END", 3.75, -1),  # x = 25.7
 ]
+
+# Cafe tables (2 Dec 2026): along the B9 aisle, on the right-hand side walking from the
+# counter towards the terrace door (south-west of the aisle). B9 is 15.9 m long.
+CAFE_TABLES = [("B9", d, -1) for d in (3.0, 6.0, 9.0, 12.0)]
 
 START_AREA = (
     -2.0,
@@ -114,3 +125,34 @@ OBSTACLES = [
     (23.25, -81.145, 23.55, -80.76),  # front gate for diamond cafe, south post
     (23.25, -79.24, 23.55, -78.855),  # front gate for diamond cafe, north post
 ]
+
+
+def _segment(name):
+    for segments in (ROUTE_A_ONLY, ROUTE_B_ONLY, ROUTE_C_ONLY, SHARED_BC, LAB_FRONT):
+        for seg in segments:
+            if seg[0] == name:
+                return seg
+    raise ValueError(f"No segment called {name}")
+
+
+def seat_pocket(name, along, side):
+    """(corners, spot) of one seat pocket: the pocket's four corners, and the 1 m spot
+    inside it where people sit down / get up (start_xy, end_xy, width; like the zones)."""
+    _, (x0, y0), (x1, y1), w = _segment(name)
+    L = math.hypot(x1 - x0, y1 - y0)
+    ux, uy = (x1 - x0) / L, (y1 - y0) / L
+    nx, ny = -uy * side, ux * side  # pointing away from the aisle, on the pocket's side
+    cx, cy = x0 + ux * along, y0 + uy * along
+    h = SEAT_LENGTH / 2
+    inner, outer = w / 2 - SEAT_OVERLAP, w / 2 - SEAT_OVERLAP + SEAT_DEPTH
+
+    def at(d, o):
+        return (cx + ux * d + nx * o, cy + uy * d + ny * o)
+
+    corners = [at(-h, inner), at(h, inner), at(h, outer), at(-h, outer)]
+    mid = (inner + outer) / 2
+    spot = (at(-h, mid), at(h, mid), SEAT_DEPTH - SEAT_OVERLAP)
+    return corners, spot
+
+
+SEAT_POCKETS = [seat_pocket(*seat)[0] for seat in TERRACE_SEATS + CAFE_TABLES]

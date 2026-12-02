@@ -7,7 +7,7 @@ from shapely.geometry import LineString
 
 from models import agent_params
 from streams_data import STREAMS, ZONES
-from trips_data import TRIPS, UNIT_RATE, trip_weight, zones_for
+from trips_data import TRIPS, UNIT_RATE, trip_weight, zone_shares, zones_for
 
 RADIUS = 0.15  # pedestrian radius, Tordeux et al. (2016)
 SPEED_MEAN, SPEED_SD = 1.34, 0.26  # Helbing & Molnár (1995)
@@ -112,29 +112,34 @@ def setup_crowd(sim, scenario, controller, rng_split, ramp_start=300, ramp_len=3
                 (place_1, place_2, path["via"], p),
                 (place_2, place_1, list(reversed(path["via"])), 1 - p),
             ]:
-                # a place with several zones (the terrace seats) shares its walkers equally
+                # a place with several zones (terrace seats, cafe counter and tables)
+                # splits its walkers between them by zone_shares
                 spawn_zones, target_zones = (
                     zones_for(spawn, path),
                     zones_for(target, path),
                 )
-                pairs = [(sz, tz) for sz in spawn_zones for tz in target_zones]
-                factor = (
-                    CROWD_SCALE * path["share"] * share / len(pairs) / 60
-                )  # per minute -> per second
-                for spawn_zone, target_zone in pairs:
-                    directions.append(
-                        make_direction(
-                            sim,
-                            f"{spawn} -> {target} ({path['name']})",
-                            spawn_zone,
-                            target_zone,
-                            wps,
-                            start_total * factor,
-                            end_total * factor,
-                            ramp_start,
-                            ramp_len,
+                spawn_shares, target_shares = (
+                    zone_shares(spawn, path),
+                    zone_shares(target, path),
+                )
+                for spawn_zone, s_share in zip(spawn_zones, spawn_shares):
+                    for target_zone, t_share in zip(target_zones, target_shares):
+                        factor = (
+                            CROWD_SCALE * path["share"] * share * s_share * t_share / 60
+                        )  # per minute -> per second
+                        directions.append(
+                            make_direction(
+                                sim,
+                                f"{spawn} -> {target} ({path['name']})",
+                                spawn_zone,
+                                target_zone,
+                                wps,
+                                start_total * factor,
+                                end_total * factor,
+                                ramp_start,
+                                ramp_len,
+                            )
                         )
-                    )
     return directions
 
 

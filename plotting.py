@@ -7,7 +7,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 from matplotlib.animation import FuncAnimation, PillowWriter
 from matplotlib.patches import Patch
-from shapely.geometry import LineString, box
+from shapely.geometry import LineString, Polygon, box
 
 from layout_data import *
 from routes import porch_pieces
@@ -54,10 +54,8 @@ def plot_layout(area, exit_poly=None, waypoints=(), ax=None, places=False):
             seg = LineString([start_xy, end_xy]).buffer(width / 2, cap_style="flat")
             _fill(ax, seg, color=COLOURS[key], alpha=0.65, lw=0, zorder=1)
     _fill(ax, box(*START_AREA), color=COLOURS["ALL"], alpha=0.65, lw=0, zorder=1)
-    for (
-        pocket
-    ) in TERRACE_POCKETS:  # terrace seat pockets (beside the strip, B and C share them)
-        _fill(ax, box(*pocket), color=COLOURS["BC"], alpha=0.65, lw=0, zorder=1)
+    for corners in SEAT_POCKETS:  # terrace seats and cafe tables (beside the aisles)
+        _fill(ax, Polygon(corners), color=COLOURS["BC"], alpha=0.65, lw=0, zorder=1)
 
     if places:
         _plot_places(ax)

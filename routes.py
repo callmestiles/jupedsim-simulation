@@ -106,7 +106,7 @@ def build_layout():
             total += LineString([start_xy, end_xy]).length
         lengths.append(total)
     pieces += porch_pieces()
-    pieces += [box(*pocket) for pocket in TERRACE_POCKETS]  # terrace seat pockets
+    pieces += [Polygon(c) for c in SEAT_POCKETS]  # terrace seats and cafe tables
 
     for centre_xy, radius, _ in BEND_FILLS:
         pieces.append(Point(centre_xy).buffer(radius))

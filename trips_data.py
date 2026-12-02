@@ -1,6 +1,7 @@
 """Crowd trips between places (replaces the streams in streams_data.py).
 
-Copied from the Places and Trips tabs of the study sheet on 30 Nov 2026.
+Copied from the Places and Trips tabs of the study sheet on 30 Nov 2026;
+places and the Faculty <-> Cafe inside shares updated 2 Dec 2026.
 
 How busy a trip is follows from how busy its two places are:
     trip weight = score(place 1) x score(place 2)      (none 0, low 1, medium 2, high 3)
@@ -10,15 +11,19 @@ where k is the crowd level (CROWD_SCALE, as before).
 """
 
 import math
+import os
 
-from layout_data import ROUTE_A_ONLY, ROUTE_B_ONLY, ROUTE_C_ONLY, TERRACE_POCKET_X
+from layout_data import (
+    CAFE_TABLES,
+    ROUTE_A_ONLY,
+    ROUTE_B_ONLY,
+    ROUTE_C_ONLY,
+    TERRACE_SEATS,
+    seat_pocket,
+)
 from streams_data import ZONES  # the measured 1 m zones from v1
 
 # ---------------------------------------------------------------- places
-
-# "Beyond the stairs" people join or leave A8 at a side path a few metres
-# below the stairs. Distance from the bottom of the stairs, along A8:
-GATE_ON_A8 = 5.0  # m  (TO CONFIRM on site)
 
 
 def zone_along(segments, name, distance, length=1.0):
@@ -42,25 +47,38 @@ FACULTY_ZONE = {
     "C": ZONES["ENTRANCE_C"],
 }
 
-# Terrace seats: people sit down / get up in the seat pockets beside the terrace
-# strip (layout_data.TERRACE_POCKETS), not on the strip and not at junction M.
-# Each terrace trip is shared equally between the three pockets.
-TERRACE_SPOTS = [
-    (
-        (x + 0.5, -81.55),
-        (x - 0.5, -81.55),
-        0.8,
-    )  # fills the pocket: 1 m long, 0.8 m deep
-    for x in TERRACE_POCKET_X
-]
+# "Beyond the stairs" is the exit gate at the END of A8, where you turn to face the lab
+# (A8 = bottom of the stairs -> that turn, 22.4 m; confirmed 2 Dec 2026). Its zone is
+# the last metre of A8, so people between this gate and A9 do not walk along A8.
+A8_LENGTH = next(
+    math.hypot(x1 - x0, y1 - y0)
+    for name, (x0, y0), (x1, y1), _ in ROUTE_A_ONLY
+    if name == "A8"
+)
+BEYOND_GATE = zone_along(ROUTE_A_ONLY, "A8", A8_LENGTH - 1.0)
+
+# Terrace: one spot per seat pocket along the whole aisle (layout_data.TERRACE_SEATS);
+# terrace walkers share the spots equally.
+TERRACE_SPOTS = [seat_pocket(*seat)[1] for seat in TERRACE_SEATS]
+
+# Cafe inside: the counter, plus one spot per table along B9 (layout_data.CAFE_TABLES).
+# CAFE_COUNTER_SHARE of the cafe-inside walkers use the counter; the rest share the
+# tables equally. Tunable like the crowd level: e.g. CAFE_COUNTER_SHARE=0.7
+CAFE_COUNTER_SHARE = float(os.environ.get("CAFE_COUNTER_SHARE", "0.5"))
+CAFE_TABLE_SPOTS = [seat_pocket(*table)[1] for table in CAFE_TABLES]
 
 PLACE_ZONES = {  # each place: one or more spawn/exit zones
     "Plaza": [ZONES["PLAZA"]],  # gate to the bus area
-    "Beyond the stairs": [
-        zone_along(ROUTE_A_ONLY, "A8", GATE_ON_A8)
-    ],  # gate to the gym etc.
-    "Cafe inside": [ZONES["COUNTER"]],  # B8
+    "Beyond the stairs": [BEYOND_GATE],  # gate to the gym etc.
+    "Cafe inside": [ZONES["COUNTER"]] + CAFE_TABLE_SPOTS,  # counter (B8), then tables
     "Cafe terrace": TERRACE_SPOTS,
+}
+
+# How a place's walkers share its zones (same order as PLACE_ZONES); a place not
+# listed here shares them equally.
+PLACE_ZONE_SHARES = {
+    "Cafe inside": [CAFE_COUNTER_SHARE]
+    + [(1 - CAFE_COUNTER_SHARE) / len(CAFE_TABLE_SPOTS)] * len(CAFE_TABLE_SPOTS),
 }
 
 # Busy level of each place in each scenario (Places tab)
@@ -137,8 +155,8 @@ TRIPS = [
         FACULTY,
         "Cafe inside",
         [
-            {"name": "Cafe doors", "share": 0.8, "via": [B2], "door": "B"},
-            {"name": "Road and terrace door", "share": 0.2, "via": [C3], "door": "C"},
+            {"name": "Cafe doors", "share": 0.9, "via": [B2], "door": "B"},
+            {"name": "Road and terrace door", "share": 0.1, "via": [C3], "door": "C"},
         ],
     ),
     (
@@ -201,3 +219,9 @@ def zones_for(place, path):
     if place == FACULTY:
         return [FACULTY_ZONE[path["door"]]]
     return PLACE_ZONES[place]
+
+
+def zone_shares(place, path):
+    """How the walkers of a place split between its zones (same order as zones_for)."""
+    n = len(zones_for(place, path))
+    return PLACE_ZONE_SHARES.get(place, [1 / n] * n)
