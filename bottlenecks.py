@@ -1,17 +1,24 @@
 """What the bottleneck-aware robot watches: the narrow spots on each route.
 
-At each narrow spot the robot looks at two things (decided 2 Dec 2026):
+At each narrow spot the robot looks at three things (decided 2 Dec 2026):
   - queue: how many people within WATCH_RADIUS of the spot are stuck, i.e. moving
     slower than SLOW_SPEED (people walking past, sitting down or getting up are
     moving normally, so they do not count);
+  - growth: how fast that queue has grown over the last WATCH_WINDOW seconds
+    (queue now minus queue then, per second; negative if it is shrinking);
   - rate: how many people crossed the spot in the last WATCH_WINDOW seconds.
-The wait at the spot is how long the queue takes to get through:
-    wait = queue / rate
-Guards: with fewer than QUEUE_MIN stuck people there is no wait; with QUEUE_MIN or
-more stuck and nobody getting through for WATCH_WINDOW seconds, the spot is
-"blocked" (wait = BLOCKED_WAIT, the trip limit).
-(First version, Little's law over everyone near the spot, gave false waits when only
-a few people were around: 3 people and 2 crossings in 30 s looked like 37 s.)
+The robot predicts the queue for when it will reach the spot, arrive_in seconds
+from now, and the wait is how long that queue takes to get through:
+    queue on arrival = queue now + growth * arrive_in   (never below 0)
+    wait = queue on arrival / rate
+Guards: with fewer than QUEUE_MIN people predicted in the queue there is no wait;
+with QUEUE_MIN or more and nobody getting through for WATCH_WINDOW seconds, the
+spot is "blocked" (wait = BLOCKED_WAIT, the trip limit).
+History: the first version used Little's law over everyone near the spot and gave
+false waits when only a few people were around (3 people and 2 crossings in 30 s
+looked like 37 s). The second version used the queue as it is now; at lunch it
+took B while the jam was still forming and was caught when the jam built (7 of 10
+lunch trips arrived, against 10 of 10 for always taking A).
 
 The robot gets the same information as the informed robot (where everyone is);
 it only uses it differently. The crossing record is kept all the time, as fixed
@@ -33,7 +40,8 @@ WATCH_RADIUS = 5.0  # m: the queue is counted this close to the spot
 SLOW_SPEED = 0.5  # m/s: slower than this counts as stuck in the queue
 WATCH_WINDOW = 30.0  # s: "getting through" = crossings in this long
 QUEUE_MIN = 3  # stuck people: fewer than this, no wait
-BLOCKED_WAIT = 900.0  # s: people stuck but nobody getting through (= trip limit)
+BLOCKED_WAIT = 600.0  # s: people stuck but nobody getting through (= trip limit)
+GROWTH_MIN_SPAN = 10.0  # s: need at least this much queue history to measure growth
 
 
 class Spot:
@@ -89,14 +97,17 @@ def _crossed(p, q, a, b):
 
 
 class Watch:
-    """Keeps everyone's speed, and the times people crossed each spot in the last
-    WATCH_WINDOW seconds. Call update(sim) regularly (every 0.5 s is enough)."""
+    """Keeps, for every narrow spot, the times people crossed it and the size of its
+    stuck queue over the last WATCH_WINDOW seconds. Call update(sim) regularly
+    (every 0.5 s is enough). Set `ignore` to the robot's id so it never counts itself."""
 
     def __init__(self):
+        self.ignore = None
         self.last = {}  # agent id -> position at the previous update
         self.last_t = None
         self.speed = {}  # agent id -> speed since the previous update, m/s
-        self.times = {s.name: deque() for s in SPOTS}
+        self.times = {s.name: deque() for s in SPOTS}  # crossing times
+        self.queue = {s.name: deque() for s in SPOTS}  # (time, stuck people)
 
     def update(self, sim):
         t = sim.elapsed_time()
@@ -115,37 +126,45 @@ class Watch:
                 if _crossed(p, q, *s.line):
                     self.times[s.name].append(t)
         self.last, self.last_t = now, t
-        for d in self.times.values():
+        for s in SPOTS:
+            near = sim.agents_in_range(s.centre, WATCH_RADIUS)  # agent ids (ints)
+            stuck = sum(
+                1
+                for aid in near
+                if aid != self.ignore and self.speed.get(aid, SLOW_SPEED) < SLOW_SPEED
+            )
+            self.queue[s.name].append((t, stuck))
+        for d in list(self.times.values()):
             while d and d[0] < t - WATCH_WINDOW:
+                d.popleft()
+        for d in self.queue.values():
+            while d and d[0][0] < t - WATCH_WINDOW:
                 d.popleft()
 
     def rate(self, spot):
         """People per second crossing the spot over the last WATCH_WINDOW seconds."""
         return len(self.times[spot.name]) / WATCH_WINDOW
 
+    def stuck(self, spot):
+        """Stuck people near the spot now."""
+        d = self.queue[spot.name]
+        return d[-1][1] if d else 0
 
-def spot_wait(sim, watch, spot, exclude=None):
-    """Estimated wait at one spot (s): stuck people there / people getting through."""
-    near = sim.agents_in_range(spot.centre, WATCH_RADIUS)  # agent ids (ints)
-    queue = sum(
-        1
-        for aid in near
-        if aid != exclude and watch.speed.get(aid, SLOW_SPEED) < SLOW_SPEED
-    )
+    def growth(self, spot):
+        """How fast the stuck queue grew over the last WATCH_WINDOW s (people/s)."""
+        d = self.queue[spot.name]
+        if not d or d[-1][0] - d[0][0] < GROWTH_MIN_SPAN:
+            return 0.0
+        (t0, n0), (t1, n1) = d[0], d[-1]
+        return (n1 - n0) / (t1 - t0)
+
+
+def spot_wait(watch, spot, arrive_in=0.0):
+    """Predicted wait at one spot (s) for a robot arriving there in arrive_in s."""
+    queue = max(0.0, watch.stuck(spot) + watch.growth(spot) * arrive_in)
     if queue < QUEUE_MIN:
         return 0.0
     rate = watch.rate(spot)
     if rate == 0:
         return BLOCKED_WAIT
     return min(BLOCKED_WAIT, queue / rate)
-
-
-def spot_waits(sim, watch, exclude=None):
-    """{spot name: estimated wait there}."""
-    return {s.name: spot_wait(sim, watch, s, exclude) for s in SPOTS}
-
-
-def route_waits(sim, watch, exclude=None):
-    """{route: total estimated wait at the narrow spots on that route}."""
-    waits = spot_waits(sim, watch, exclude)
-    return {r: sum(waits[s.name] for s in SPOTS if r in s.routes) for r in "ABC"}

@@ -6,7 +6,7 @@ import jupedsim as jps
 import numpy as np
 from shapely.geometry import Point, box
 
-from bottlenecks import SPOTS, Watch, route_waits, spot_waits
+from bottlenecks import SPOTS, Watch, spot_wait
 from controller import STAIR_SPEED_DOWN, SpeedController
 from crowds import crowd_step, setup_crowd
 from layout_data import LAB_FRONT, ROUTE_A_ONLY, ROUTE_B_ONLY, ROUTE_C_ONLY, SHARED_BC
@@ -215,7 +215,7 @@ def run_trip(
     route,
     seed,
     warmup=300,
-    cap=900,
+    cap=600,  # s after departure; was 900 until 2 Dec 2026
     dt=0.05,
     traj_file=None,
     replan=False,
@@ -306,13 +306,14 @@ def run_trip(
             ):
                 estimates = {r: estimate_route_time(sim, ROUTE_FULL[r]) for r in "ABC"}
                 choice = min(estimates, key=estimates.get)
-                waits = route_waits(sim, watch)
+                waits = {r: waits_on(watch, r) for r in "ABC"}
                 aware_estimates = {r: estimates[r] + waits[r] for r in "ABC"}
                 aware_choice = min(aware_estimates, key=aware_estimates.get)
                 robot_route = {"informed": choice, "aware": aware_choice}.get(
                     route, route
                 )
                 robot_id = add_robot(sim, controller, robot_route, exit_id)
+                watch.ignore = robot_id  # the robot never counts itself in a queue
                 depart = t
                 if replan:
                     _, ahead = split_route(robot_route)
@@ -343,8 +344,9 @@ def run_trip(
                         next_check = t  # first check: just past the decision point
                     if next_check is not None and t >= next_check:
                         next_check = t + RECHECK
-                        waits = spot_waits(sim, watch, robot_id) if aware else None
-                        new = replan_choice(sim, robot_route, robot_id, xy, waits)
+                        new = replan_choice(
+                            sim, robot_route, robot_id, xy, watch if aware else None
+                        )
                         if new is not None:
                             sim.switch_agent_journey(
                                 robot_id,
@@ -388,6 +390,25 @@ def route_position(route, xy):
     return best[1], best[2]
 
 
+def along(route, xy):
+    """Metres along a route's centre line, from its start to the point nearest xy."""
+    i, a = route_position(route, xy)
+    return sum(math.dist(start, end) for _, start, end, _ in ROUTE_FULL[route][:i]) + a
+
+
+def waits_on(watch, route, walked=0.0, back=0.0):
+    """Predicted waits at the narrow spots still ahead on `route`, for a robot that has
+    walked `walked` metres of it, after first walking `back` metres back to the start.
+    The time to reach each spot uses the robot's free speed (bottlenecks.spot_wait)."""
+    total = 0.0
+    for s in SPOTS:
+        if route in s.routes:
+            d = along(route, s.centre) - walked
+            if d > 0:
+                total += spot_wait(watch, s, (back + d) / ROBOT_SPEED)
+    return total
+
+
 def split_at(route, xy):
     """Split a route's segments where the robot is: (behind, ahead). The segment the
     robot is on is cut in two at its position."""
@@ -404,30 +425,30 @@ def split_at(route, xy):
     return behind, ahead
 
 
-def replan_choice(sim, route, robot_id, xy, spot_wait=None):
+def replan_choice(sim, route, robot_id, xy, watch=None):
     """Should the robot at xy on `route` turn back and take another route?
     Returns the route to switch to, or None to stay.
-    spot_wait: {narrow spot: wait} for the bottleneck-aware robot; None = no waits.
-    Staying costs the rest of the route plus the waits at spots still ahead.
+    watch: the narrow-spot Watch for the bottleneck-aware robot; None = no waits.
+    Staying costs the rest of the route plus the predicted waits at spots still ahead.
     Switching costs walking back to the start (plus the waits at spots on the way
-    back), then the whole new route with its waits. Switch only if that is at least
-    MARGIN seconds faster."""
-    spot_wait = spot_wait or {}
+    back), then the whole new route with its predicted waits. Switch only if that is
+    at least MARGIN seconds faster."""
     behind, ahead = split_at(route, xy)
-    here = route_position(route, xy)
+    here = along(route, xy)
     ahead_wait = back_wait = 0.0
-    for s in SPOTS:
-        if route in s.routes:
-            if route_position(route, s.centre) > here:
-                ahead_wait += spot_wait.get(s.name, 0.0)
-            else:
-                back_wait += spot_wait.get(s.name, 0.0)
+    if watch is not None:
+        ahead_wait = waits_on(watch, route, walked=here)
+        for s in SPOTS:  # spots already passed, met again on the way back
+            if route in s.routes and along(route, s.centre) <= here:
+                back_wait += spot_wait(
+                    watch, s, (here - along(route, s.centre)) / ROBOT_SPEED
+                )
     stay = estimate_route_time(sim, ahead, robot_id) + ahead_wait
     back = estimate_route_time(sim, behind, robot_id) + back_wait
     estimates = {
         r: back
         + estimate_route_time(sim, ROUTE_FULL[r], robot_id)
-        + sum(spot_wait.get(s.name, 0.0) for s in SPOTS if r in s.routes)
+        + (waits_on(watch, r, back=here) if watch is not None else 0.0)
         for r in "ABC"
         if r != route
     }
